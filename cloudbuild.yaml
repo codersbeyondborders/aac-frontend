@@ -1,0 +1,28 @@
+# Google Cloud Build configuration for Continuous Integration and Deployment (CI/CD)
+steps:
+# Step 1: Build the Docker container image
+- name: 'gcr.io/cloud-builders/docker'
+  args: ['build', '-t', 'us-central1-docker.pkg.dev/$PROJECT_ID/smart-aac/frontend:latest', '.']
+  # This step uses the Dockerfile in the root of the repository to build the image.
+  # The image is tagged with its future location in Artifact Registry.
+
+# Step 2: Push the container image to Google Artifact Registry
+- name: 'gcr.io/cloud-builders/docker'
+  args: ['push', 'us-central1-docker.pkg.dev/$PROJECT_ID/smart-aac/frontend:latest']
+  # Artifact Registry is the recommended place to store container images on GCP.
+
+# Step 3: Deploy the container image to Google Cloud Run
+- name: 'gcr.io/google.com/cloudsdktool/cloud-sdk'
+  entrypoint: gcloud
+  args:
+  - 'run'
+  - 'deploy'
+  - 'smart-aac-frontend' # The name of the Cloud Run service
+  - '--image=us-central1-docker.pkg.dev/$PROJECT_ID/smart-aac/frontend:latest' # The image to deploy
+  - '--region=us-central1' # The region to deploy the service in
+  - '--platform=managed' # Use the fully managed Cloud Run platform
+  - '--allow-unauthenticated' # Make the service publicly accessible
+
+# Specify the image to be stored in the build's metadata
+images:
+- 'us-central1-docker.pkg.dev/$PROJECT_ID/smart-aac/frontend:latest'

@@ -1,0 +1,7 @@
+{
+  "name": "ABC",
+  "description": "An AI-powered augmentative and alternative communication (AAC) platform that helps individuals create personalized communication boards with culturally-appropriate icons and vocalizations.",
+  "requestFramePermissions": [
+    "microphone"
+  ]
+}

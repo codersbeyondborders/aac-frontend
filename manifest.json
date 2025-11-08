@@ -1,0 +1,17 @@
+{
+  "short_name": "Smart AAC",
+  "name": "Smart AAC",
+  "description": "An AI-powered augmentative and alternative communication (AAC) platform.",
+  "icons": [
+    {
+      "src": "data:image/svg+xml;base64,PHN2ZyB4bWxucz0iaHR0cDovL3d3dy53My5vcmcvMjAwMC9zdmciIHZpZXdCb3g9IjAgMCAyNCAyNCIgZmlsbD0iIzI1NjNlYiI+PHBhdGggZD0iTTMgM2g4djhIM1YzTTMgMTNoOHY4SDN2LThtMTAtMTBoOHY4aC04VjNNMTMgMTNoOHY4aC04di04eiIvPjwvc3ZnPg==",
+      "type": "image/svg+xml",
+      "sizes": "192x192 512x512",
+      "purpose": "any maskable"
+    }
+  ],
+  "start_url": ".",
+  "display": "standalone",
+  "theme_color": "#2563eb",
+  "background_color": "#f8fafc"
+}
