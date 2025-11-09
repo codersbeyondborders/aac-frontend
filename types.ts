@@ -14,11 +14,30 @@ export interface OnboardingData {
 
 export type TileCategory = string;
 
+export interface TileTranslation {
+  originalText: string;
+  translatedText: string;
+  targetLanguage: string;
+  targetDialect?: string | null;
+}
+
+export interface TileAudioAsset {
+  publicUrl?: string;
+  mimeType?: string;
+  language?: string;
+  dialect?: string | null;
+  size?: number;
+  transcription?: string | null;
+  /** Optional raw/base64 payload for backward compatibility */
+  dataUri?: string;
+}
+
 export interface Tile {
   id: string;
   label: string;
   image: string; // URL or base64 string
-  audio: string; // base64 string or stream URL
+  audio?: TileAudioAsset | string | null; // asset metadata or legacy audio string
+  translation?: TileTranslation | null;
   category: TileCategory;
   color?: string; // key referencing TILE_COLOR_OPTIONS
 }
@@ -39,4 +58,6 @@ export interface Board {
   authorName?: string;
 }
 
-export type BoardTemplate = Omit<Board, 'id'>;
+export interface BoardTemplate extends Omit<Board, 'id'> {
+  icon?: string;
+}

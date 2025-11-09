@@ -19,35 +19,44 @@ const createGrid = (tiles: (Tile | null)[][]): (Tile | null)[][] => {
     return grid;
 };
 
+const TEMPLATE_ICON_PATHS = {
+    food: '/assets/templates/food.png',
+    activities: '/assets/templates/activities.png',
+    school: '/assets/templates/school.png',
+} as const;
+
 export const BLANK_TEMPLATE: BoardTemplate = {
-    title: 'New Board',
+    title: 'New Blank Board',
     description: 'A new communication board.',
     grid: createGrid([]),
 };
 
 export const DEFAULT_TEMPLATES: BoardTemplate[] = [
     {
-        title: 'Daily Routine',
-        description: 'Tiles for common daily activities.',
+        title: 'Food & Meals',
+        description: 'Talk about snacks, drinks, and mealtime needs.',
+        icon: TEMPLATE_ICON_PATHS.food,
         grid: createGrid([
-            [findTileByLabel('Kain (eat)'), findTileByLabel('Drink'), findTileByLabel('Tulog (sleep)'), findTileByLabel('Go'), findTileByLabel('Brush'), findTileByLabel('Open')],
-            [findTileByLabel('Nanay'), findTileByLabel('Tatay'), findTileByLabel('Teacher'), findTileByLabel('Toothbrush'), findTileByLabel('Blanket'), findTileByLabel('Soap')],
+            [findTileByLabel('Drink'), findTileByLabel('Water'), findTileByLabel('Milk'), findTileByLabel('Snack'), findTileByLabel('Soup'), findTileByLabel('Pizza')],
+            [findTileByLabel('Apple'), findTileByLabel('Banana'), findTileByLabel('Vegetable'), findTileByLabel('Breakfast'), findTileByLabel('Lunch'), findTileByLabel('Dish')],
         ]),
     },
     {
-        title: 'Meal Time',
-        description: 'Communicate about food and drinks.',
+        title: 'Activities',
+        description: 'Share choices for play, movement, and everyday actions.',
+        icon: TEMPLATE_ICON_PATHS.activities,
         grid: createGrid([
-            [findTileByLabel('Kain (eat)'), findTileByLabel('Drink'), findTileByLabel('tubig (water)'), findTileByLabel('Milk'), findTileByLabel('Apple'), findTileByLabel('Rice')],
-            [findTileByLabel('Get'), findTileByLabel('Open')],
+            [findTileByLabel('Hello'), findTileByLabel('Yes'), findTileByLabel('No'), findTileByLabel('Help'), findTileByLabel('Speak'), findTileByLabel('Listen')],
+            [findTileByLabel('Stop'), findTileByLabel('Good'), findTileByLabel('Bad'), findTileByLabel('Bag'), findTileByLabel('Drink'), findTileByLabel('Snack')],
         ]),
     },
     {
-        title: 'Important People',
-        description: 'Tiles for family, friends, and helpers.',
+        title: 'School',
+        description: 'Quick access to school people, places, and requests.',
+        icon: TEMPLATE_ICON_PATHS.school,
         grid: createGrid([
-            [findTileByLabel('Nanay'), findTileByLabel('Tatay'), findTileByLabel('Lola'), findTileByLabel('Lolo'), findTileByLabel('Teacher'), findTileByLabel('Therapist')],
-            [findTileByLabel('Friend'), findTileByLabel('I/Me/My')],
+            [findTileByLabel('Teacher'), findTileByLabel('Lecture'), findTileByLabel('Book'), findTileByLabel('Pencil'), findTileByLabel('Computer'), findTileByLabel('Bag')],
+            [findTileByLabel('Help'), findTileByLabel('Listen'), findTileByLabel('Speak'), findTileByLabel('Yes'), findTileByLabel('No'), findTileByLabel('Lunch')],
         ]),
-    }
+    },
 ];

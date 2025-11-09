@@ -144,7 +144,7 @@ const ExploreBoardsPage: React.FC = () => {
                         placeholder="e.g., Daily Routine, Emotions, Food"
                         wrapperClassName="flex-grow"
                     />
-                    <SelectInput
+                    {/* <SelectInput
                         label="Sort"
                         options={sortOptions}
                         value={sort}
@@ -159,7 +159,7 @@ const ExploreBoardsPage: React.FC = () => {
                         onChange={(e) => handleLimitChange(e.target.value)}
                         includePlaceholder={false}
                         className="md:w-40"
-                    />
+                    /> */}
                     <Button type="submit" size="medium">Search</Button>
                 </form>
 

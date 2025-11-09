@@ -1,6 +1,6 @@
-import React, { useState, useRef } from 'react';
+import React, { useState, useRef, useEffect } from 'react';
 import { Tile, TileCategory, UserProfile } from '../../types';
-import { CATEGORIES, ACCENTS, TILE_COLOR_OPTIONS, getTileColorStyle } from '../../constants';
+import { CATEGORIES, VOICE_STYLES, TILE_COLOR_OPTIONS, getTileColorStyle } from '../../constants';
 import iconService from '../../services/iconService';
 import { Button } from '../common/Button';
 import { SelectInput } from '../common/SelectInput';
@@ -21,7 +21,17 @@ enum CreateScreen {
   Preview,
 }
 
-const MAX_ICON_SIZE_BYTES = 50 * 1024; // 50 KB
+const MAX_GENERATED_ICON_SIZE_BYTES = 50 * 1024; // 50 KB
+const MAX_UPLOAD_ONLY_ICON_SIZE_BYTES = 5 * 1024 * 1024; // 5 MB
+const GENERATION_FEEDBACK_MESSAGES = [
+  'AI is understanding your profile and request…',
+  'We’re tailoring icon colors and symbols for accessibility…',
+  'Almost there! Polishing the final icon preview…',
+];
+const DEFAULT_VOICE_STYLE =
+  Array.isArray(VOICE_STYLES) && VOICE_STYLES.length > 0
+    ? (typeof VOICE_STYLES[0] === 'string' ? VOICE_STYLES[0] : VOICE_STYLES[0].value)
+    : '';
 const extractBase64Payload = (img: string) => {
   if (!img) return '';
   const parts = img.split(',');
@@ -45,14 +55,113 @@ export const IconGenerator: React.FC<IconGeneratorProps> = ({ onTileCreate, user
   const [description, setDescription] = useState('');
   const [uploadedImage, setUploadedImage] = useState<string | null>(null);
   const [uploadedFile, setUploadedFile] = useState<File | null>(null);
-  const [accent, setAccent] = useState(ACCENTS[0]);
+  const [style, setStyle] = useState<string>(DEFAULT_VOICE_STYLE);
   const [color, setColor] = useState<string>(TILE_COLOR_OPTIONS[0].value);
+  const [shouldEnhanceUpload, setShouldEnhanceUpload] = useState(true);
   const [isGenerating, setIsGenerating] = useState(false);
+  const [generationMessageIndex, setGenerationMessageIndex] = useState(0);
   const [screen, setScreen] = useState<CreateScreen>(CreateScreen.Create);
   const [newlyCreatedTile, setNewlyCreatedTile] = useState<Tile | null>(null);
   const [errorMessage, setErrorMessage] = useState<string | null>(null);
+  const [recordingFile, setRecordingFile] = useState<File | null>(null);
+  const [recordingPreviewUrl, setRecordingPreviewUrl] = useState<string | null>(null);
+  const [isPlayingRecording, setIsPlayingRecording] = useState(false);
+  const [isRecording, setIsRecording] = useState(false);
+  const [recordingError, setRecordingError] = useState<string | null>(null);
+  const [isRecordingSupported, setIsRecordingSupported] = useState(true);
   
   const fileInputRef = useRef<HTMLInputElement>(null);
+  const mediaRecorderRef = useRef<MediaRecorder | null>(null);
+  const recordingStreamRef = useRef<MediaStream | null>(null);
+  const recordedChunksRef = useRef<Blob[]>([]);
+  const audioPlaybackRef = useRef<HTMLAudioElement | null>(null);
+  const recordingPreviewUrlRef = useRef<string | null>(null);
+
+  const cleanupRecordingStream = () => {
+    const stream = recordingStreamRef.current;
+    if (stream) {
+      stream.getTracks().forEach(track => track.stop());
+      recordingStreamRef.current = null;
+    }
+  };
+
+  const updateRecordingFile = (file: File | null) => {
+    setRecordingFile(file);
+    setRecordingPreviewUrl(prev => {
+      if (prev) {
+        URL.revokeObjectURL(prev);
+      }
+      if (file) {
+        const nextUrl = URL.createObjectURL(file);
+        recordingPreviewUrlRef.current = nextUrl;
+        return nextUrl;
+      }
+      recordingPreviewUrlRef.current = null;
+      return null;
+    });
+    if (audioPlaybackRef.current) {
+      audioPlaybackRef.current.pause();
+      audioPlaybackRef.current = null;
+    }
+    setIsPlayingRecording(false);
+  };
+
+  useEffect(() => {
+    return () => {
+      const recorder = mediaRecorderRef.current;
+      if (recorder && recorder.state !== 'inactive') {
+        recorder.stop();
+      }
+      cleanupRecordingStream();
+      if (audioPlaybackRef.current) {
+        audioPlaybackRef.current.pause();
+        audioPlaybackRef.current = null;
+      }
+      if (recordingPreviewUrlRef.current) {
+        URL.revokeObjectURL(recordingPreviewUrlRef.current);
+        recordingPreviewUrlRef.current = null;
+      }
+    };
+  }, []);
+
+  useEffect(() => {
+    if (!isGenerating) {
+      setGenerationMessageIndex(0);
+      return;
+    }
+
+    setGenerationMessageIndex(0);
+    const intervalId = window.setInterval(() => {
+      setGenerationMessageIndex(prev => (prev + 1) % GENERATION_FEEDBACK_MESSAGES.length);
+    }, 2600);
+
+    return () => window.clearInterval(intervalId);
+  }, [isGenerating]);
+
+  const handleIconSourceChange = (source: IconSource) => {
+    setIconSource(source);
+    setErrorMessage(null);
+  };
+
+  const handleVocalizationSourceChange = (source: VocalizationSource) => {
+    setVocalizationSource(source);
+    setErrorMessage(null);
+    setRecordingError(null);
+    setIsRecordingSupported(true);
+    if (source === 'ai') {
+      const recorder = mediaRecorderRef.current;
+      if (recorder && recorder.state !== 'inactive') {
+        recorder.stop();
+      }
+      cleanupRecordingStream();
+      mediaRecorderRef.current = null;
+      recordedChunksRef.current = [];
+      setIsRecording(false);
+      updateRecordingFile(null);
+    } else {
+      updateRecordingFile(null);
+    }
+  };
 
   const containerClassName = isStandalone
     ? 'w-full min-h-screen flex items-center justify-center bg-gradient-to-br from-blue-50 via-indigo-50 to-purple-50 py-8 px-4'
@@ -65,8 +174,13 @@ export const IconGenerator: React.FC<IconGeneratorProps> = ({ onTileCreate, user
   const handleImageUpload = (e: React.ChangeEvent<HTMLInputElement>) => {
       const file = e.target.files?.[0];
       if (file) {
-          if (file.size > MAX_ICON_SIZE_BYTES) {
-              setErrorMessage('Please choose an image smaller than 50KB.');
+          const maxSize = shouldEnhanceUpload ? MAX_GENERATED_ICON_SIZE_BYTES : MAX_UPLOAD_ONLY_ICON_SIZE_BYTES;
+          if (file.size > maxSize) {
+              setErrorMessage(
+                  shouldEnhanceUpload
+                      ? 'Please choose an image smaller than 50KB.'
+                      : 'Please choose an image smaller than 5MB.'
+              );
               return;
           }
           setErrorMessage(null);
@@ -77,6 +191,136 @@ export const IconGenerator: React.FC<IconGeneratorProps> = ({ onTileCreate, user
           };
           reader.readAsDataURL(file);
       }
+  };
+
+  const startRecording = async () => {
+    if (typeof window === 'undefined' || typeof window.MediaRecorder === 'undefined' || !navigator.mediaDevices?.getUserMedia) {
+      setRecordingError('Recording is not supported in this browser.');
+      setIsRecordingSupported(false);
+      return;
+    }
+
+    setIsRecordingSupported(true);
+
+    try {
+      setRecordingError(null);
+      setErrorMessage(null);
+      updateRecordingFile(null);
+      recordedChunksRef.current = [];
+
+      const stream = await navigator.mediaDevices.getUserMedia({ audio: true });
+      recordingStreamRef.current = stream;
+
+      const mediaRecorder = new MediaRecorder(stream);
+      mediaRecorderRef.current = mediaRecorder;
+
+      mediaRecorder.ondataavailable = (event: BlobEvent) => {
+        if (event.data && event.data.size > 0) {
+          recordedChunksRef.current.push(event.data);
+        }
+      };
+
+      mediaRecorder.onstop = () => {
+        cleanupRecordingStream();
+        mediaRecorderRef.current = null;
+        setIsRecording(false);
+
+        if (!recordedChunksRef.current.length) {
+          setRecordingError('No audio captured. Please try recording again.');
+          return;
+        }
+
+        const blob = new Blob(recordedChunksRef.current, { type: recordedChunksRef.current[0].type || 'audio/webm' });
+        recordedChunksRef.current = [];
+
+        if (!blob.size) {
+          setRecordingError('No audio captured. Please try recording again.');
+          return;
+        }
+
+        const extension = blob.type.includes('mpeg') ? 'mp3' : blob.type.includes('ogg') ? 'ogg' : 'webm';
+        const file = new File([blob], `recording-${Date.now()}.${extension}`, { type: blob.type });
+        updateRecordingFile(file);
+        setRecordingError(null);
+      };
+
+      mediaRecorder.onerror = (event) => {
+        console.error('MediaRecorder error', event);
+        setRecordingError('Recording failed. Please try again.');
+        cleanupRecordingStream();
+        mediaRecorderRef.current = null;
+        setIsRecording(false);
+      };
+
+      mediaRecorder.start();
+      setIsRecording(true);
+    } catch (error: any) {
+      console.error('Unable to start recording:', error);
+      setRecordingError(error?.message || 'Unable to access the microphone. Please check permissions and try again.');
+      cleanupRecordingStream();
+      mediaRecorderRef.current = null;
+      setIsRecording(false);
+    }
+  };
+
+  const stopRecording = () => {
+    const recorder = mediaRecorderRef.current;
+    if (recorder && recorder.state !== 'inactive') {
+      try {
+        recorder.stop();
+      } catch (error) {
+        console.error('Unable to stop recording:', error);
+        setRecordingError('Failed to stop the recording. Please try again.');
+      }
+    } else {
+      cleanupRecordingStream();
+      setIsRecording(false);
+    }
+  };
+
+  const toggleRecording = async () => {
+    if (isRecording) {
+      stopRecording();
+    } else {
+      await startRecording();
+    }
+  };
+
+  const handleRemoveRecording = () => {
+    updateRecordingFile(null);
+    setRecordingError(null);
+  };
+
+  const playRecording = async () => {
+    if (!recordingPreviewUrl) {
+      setRecordingError('No recording available to play. Please record audio first.');
+      return;
+    }
+    try {
+      setRecordingError(null);
+      if (audioPlaybackRef.current) {
+        audioPlaybackRef.current.pause();
+        audioPlaybackRef.current = null;
+      }
+      const audio = new Audio(recordingPreviewUrl);
+      audioPlaybackRef.current = audio;
+      audio.onended = () => {
+        setIsPlayingRecording(false);
+        audioPlaybackRef.current = null;
+      };
+      audio.onerror = () => {
+        setIsPlayingRecording(false);
+        audioPlaybackRef.current = null;
+        setRecordingError('Unable to play the recording. Please record again.');
+      };
+      setIsPlayingRecording(true);
+      await audio.play();
+    } catch (error) {
+      console.error('Failed to play recording:', error);
+      setIsPlayingRecording(false);
+      audioPlaybackRef.current = null;
+      setRecordingError('Unable to play the recording. Please try again.');
+    }
   };
 
   const handleAddCategory = () => {
@@ -90,6 +334,15 @@ export const IconGenerator: React.FC<IconGeneratorProps> = ({ onTileCreate, user
   };
 
   const resetFormAfterUse = () => {
+    const activeRecorder = mediaRecorderRef.current;
+    if (activeRecorder && activeRecorder.state !== 'inactive') {
+      activeRecorder.stop();
+    }
+    mediaRecorderRef.current = null;
+    recordedChunksRef.current = [];
+    cleanupRecordingStream();
+    setIsRecording(false);
+    setRecordingError(null);
     setLabel('');
     setDescription('');
     setUploadedFile(null);
@@ -97,18 +350,42 @@ export const IconGenerator: React.FC<IconGeneratorProps> = ({ onTileCreate, user
     setIsGenerating(false);
     setNewlyCreatedTile(null);
     setErrorMessage(null);
+    updateRecordingFile(null);
+    setVocalizationSource('ai');
+    setIconSource('ai');
+    setShouldEnhanceUpload(true);
+    setStyle(DEFAULT_VOICE_STYLE);
     setScreen(CreateScreen.Create);
   };
 
   const handleSubmit = async () => {
-    if (iconSource === 'upload' && uploadedFile && uploadedFile.size > MAX_ICON_SIZE_BYTES) {
-      setErrorMessage('Please choose an image smaller than 50KB.');
-      return;
+    if (iconSource === 'upload' && uploadedFile) {
+      const maxSize = shouldEnhanceUpload ? MAX_GENERATED_ICON_SIZE_BYTES : MAX_UPLOAD_ONLY_ICON_SIZE_BYTES;
+      if (uploadedFile.size > maxSize) {
+        setErrorMessage(
+          shouldEnhanceUpload
+            ? 'Please choose an image smaller than 50KB.'
+            : 'Please choose an image smaller than 5MB.'
+        );
+        return;
+      }
+    }
+
+    if (audioPlaybackRef.current) {
+      audioPlaybackRef.current.pause();
+      audioPlaybackRef.current = null;
+      setIsPlayingRecording(false);
     }
 
     setIsGenerating(true);
     setErrorMessage(null);
     try {
+        if (vocalizationSource === 'record' && !recordingFile) {
+            setErrorMessage('Please record audio before generating the icon.');
+            setIsGenerating(false);
+            return;
+        }
+
         let generatedTile: Tile;
 
         if (iconSource === 'ai') {
@@ -116,32 +393,56 @@ export const IconGenerator: React.FC<IconGeneratorProps> = ({ onTileCreate, user
                 label,
                 description,
                 category,
-                accent,
+                accent: style,
                 userProfile,
                 color,
+                generateAudio: vocalizationSource === 'ai',
+                generateTranslation: true,
             });
         } else {
             if (!uploadedFile) throw new Error('No image file selected');
             generatedTile = await iconService.createIconFromImage({
                 label,
                 category,
-                accent,
                 image: uploadedFile,
                 userProfile,
                 color,
+                generateAudio: vocalizationSource === 'ai',
+                generateIcon: shouldEnhanceUpload,
             });
         }
 
-        const tileWithMeta: Tile = {
+        let tileWithMeta: Tile = {
             ...generatedTile,
             category,
             color,
+            translation: generatedTile.translation ?? null,
+            audio: generatedTile.audio ?? null,
         };
+
+        if (vocalizationSource === 'record' && recordingFile) {
+            const uploadedAudio = await iconService.generateAudioFromRecording({
+                file: recordingFile,
+                iconId: generatedTile.id,
+                label: generatedTile.label || label,
+            });
+
+            tileWithMeta = {
+                ...tileWithMeta,
+                audio: uploadedAudio.publicUrl
+                    ? {
+                        publicUrl: uploadedAudio.publicUrl,
+                        mimeType: uploadedAudio.mimeType,
+                        size: uploadedAudio.size,
+                      }
+                    : tileWithMeta.audio ?? null,
+            };
+        }
 
         if (tileWithMeta.image.startsWith('data:image')) {
             const payload = extractBase64Payload(tileWithMeta.image);
             const imageBytes = estimateBase64Size(payload);
-            if (imageBytes > MAX_ICON_SIZE_BYTES) {
+            if (imageBytes > MAX_GENERATED_ICON_SIZE_BYTES) {
                 setErrorMessage('The generated icon is larger than 50KB. Please try generating again with a simpler description.');
                 setIsGenerating(false);
                 return;
@@ -168,10 +469,13 @@ export const IconGenerator: React.FC<IconGeneratorProps> = ({ onTileCreate, user
     setScreen(CreateScreen.Create);
   };
 
+  const requiresRecording = vocalizationSource === 'record';
+  const hasRecordingAudio = !requiresRecording || Boolean(recordingFile);
   const isFormValid = Boolean(
     label &&
     category &&
-    ((iconSource === 'ai' && description.trim()) || (iconSource === 'upload' && uploadedFile))
+    ((iconSource === 'ai' && description.trim()) || (iconSource === 'upload' && uploadedFile)) &&
+    hasRecordingAudio
   );
 
   return (
@@ -236,9 +540,35 @@ export const IconGenerator: React.FC<IconGeneratorProps> = ({ onTileCreate, user
                 {/* Icon Generation */}
                 <fieldset className="border p-4 rounded-lg">
                     <legend className="font-semibold px-2">Icon</legend>
-                    <div className="flex flex-wrap gap-4 mb-4">
-                        <Button variant={iconSource === 'ai' ? 'primary' : 'secondary'} size="medium" onClick={() => setIconSource('ai')}>Create icon with AI</Button>
-                        <Button variant={iconSource === 'upload' ? 'primary' : 'secondary'} size="medium" onClick={() => setIconSource('upload')}>Upload image</Button>
+                    <div
+                        role="tablist"
+                        aria-label="Icon source"
+                        className="mb-4 inline-flex w-full rounded-xl border border-gray-200 bg-gray-100 p-1 sm:w-auto"
+                    >
+                        <button
+                            type="button"
+                            role="tab"
+                            aria-selected={iconSource === 'ai'}
+                            className={`flex-1 whitespace-nowrap rounded-lg px-4 py-2 text-sm font-semibold transition focus:outline-none focus-visible:ring-2 focus-visible:ring-indigo-500 ${iconSource === 'ai'
+                                ? 'bg-white text-indigo-600 shadow'
+                                : 'text-gray-600 hover:text-gray-800'
+                                }`}
+                            onClick={() => handleIconSourceChange('ai')}
+                        >
+                            Create icon with AI
+                        </button>
+                        <button
+                            type="button"
+                            role="tab"
+                            aria-selected={iconSource === 'upload'}
+                            className={`flex-1 whitespace-nowrap rounded-lg px-4 py-2 text-sm font-semibold transition focus:outline-none focus-visible:ring-2 focus-visible:ring-indigo-500 ${iconSource === 'upload'
+                                ? 'bg-white text-indigo-600 shadow'
+                                : 'text-gray-600 hover:text-gray-800'
+                                }`}
+                            onClick={() => handleIconSourceChange('upload')}
+                        >
+                            Upload image
+                        </button>
                     </div>
                     {iconSource === 'ai' ? (
                         <TextInput label="Description for AI generated icon" value={description} onChange={e => setDescription(e.target.value)} placeholder="e.g., Filipino breakfast with fish" />
@@ -246,8 +576,44 @@ export const IconGenerator: React.FC<IconGeneratorProps> = ({ onTileCreate, user
                         <div>
                             <input type="file" accept="image/*" onChange={handleImageUpload} ref={fileInputRef} className="hidden" />
                             <button type="button" onClick={() => fileInputRef.current?.click()} className="w-full bg-gray-100 border-2 border-dashed border-gray-300 rounded-lg p-6 text-center text-gray-500 hover:bg-gray-200">
-                                {uploadedImage ? <img src={uploadedImage} alt="preview" className="max-h-24 mx-auto"/> : 'Click to upload (max 50KB)'}
+                                {uploadedImage ? <img src={uploadedImage} alt="preview" className="max-h-24 mx-auto"/> : `Click to upload (max ${shouldEnhanceUpload ? '50KB' : '5MB'})`}
                             </button>
+                            <div className="mt-4 flex items-start gap-3">
+                                <input
+                                    id="enhance-upload-toggle"
+                                    type="checkbox"
+                                    className="h-4 w-4 mt-1 rounded border-gray-300 text-indigo-600 focus:ring-indigo-500"
+                                    checked={shouldEnhanceUpload}
+                                    onChange={event => {
+                                        setShouldEnhanceUpload(event.target.checked);
+                                        if (uploadedFile) {
+                                            const maxSize = event.target.checked ? MAX_GENERATED_ICON_SIZE_BYTES : MAX_UPLOAD_ONLY_ICON_SIZE_BYTES;
+                                            if (uploadedFile.size > maxSize) {
+                                                setErrorMessage(
+                                                    event.target.checked
+                                                        ? 'Please choose an image smaller than 50KB.'
+                                                        : 'Please choose an image smaller than 5MB.'
+                                                );
+                                            } else {
+                                                setErrorMessage(null);
+                                            }
+                                        }
+                                    }}
+                                />
+                                <div>
+                                    <label htmlFor="enhance-upload-toggle" className="text-sm font-medium text-gray-700">
+                                        Enhance uploaded image with AI
+                                    </label>
+                                    <p className="text-xs text-gray-500 mt-1 leading-relaxed">
+                                        When enabled, we’ll analyze your upload and generate a culturally appropriate icon. Turn it off to store the original image as-is.
+                                    </p>
+                                </div>
+                            </div>
+                            {!shouldEnhanceUpload && (
+                                <p className="mt-2 text-xs text-gray-500">
+                                    Upload-only mode supports images up to 5MB (JPG, PNG, GIF, or WEBP).
+                                </p>
+                            )}
                         </div>
                     )}
                 </fieldset>
@@ -255,25 +621,124 @@ export const IconGenerator: React.FC<IconGeneratorProps> = ({ onTileCreate, user
                 {/* Vocalization Generation */}
                 <fieldset className="border p-4 rounded-lg">
                     <legend className="font-semibold px-2">Vocalization</legend>
-                     <div className="flex flex-wrap gap-4 mb-4">
-                        <Button variant={vocalizationSource === 'ai' ? 'primary' : 'secondary'} size="medium" onClick={() => setVocalizationSource('ai')}>Generate vocalization with AI</Button>
-                        <Button variant={vocalizationSource === 'record' ? 'primary' : 'secondary'} size="medium" onClick={() => setVocalizationSource('record')}>Record tile name</Button>
+                    <div
+                        role="tablist"
+                        aria-label="Vocalization source"
+                        className="mb-4 inline-flex w-full rounded-xl border border-gray-200 bg-gray-100 p-1 sm:w-auto"
+                    >
+                        <button
+                            type="button"
+                            role="tab"
+                            aria-selected={vocalizationSource === 'ai'}
+                            className={`flex-1 whitespace-nowrap rounded-lg px-4 py-2 text-sm font-semibold transition focus:outline-none focus-visible:ring-2 focus-visible:ring-indigo-500 ${vocalizationSource === 'ai'
+                                ? 'bg-white text-indigo-600 shadow'
+                                : 'text-gray-600 hover:text-gray-800'
+                                }`}
+                            onClick={() => handleVocalizationSourceChange('ai')}
+                        >
+                            Generate vocalization with AI
+                        </button>
+                        <button
+                            type="button"
+                            role="tab"
+                            aria-selected={vocalizationSource === 'record'}
+                            className={`flex-1 whitespace-nowrap rounded-lg px-4 py-2 text-sm font-semibold transition focus:outline-none focus-visible:ring-2 focus-visible:ring-indigo-500 ${vocalizationSource === 'record'
+                                ? 'bg-white text-indigo-600 shadow'
+                                : 'text-gray-600 hover:text-gray-800'
+                                }`}
+                            onClick={() => handleVocalizationSourceChange('record')}
+                        >
+                            Record audio
+                        </button>
                     </div>
                     {vocalizationSource === 'ai' ? (
-                         <SelectInput label="Accent" options={ACCENTS} value={accent} onChange={e => setAccent(e.target.value)} />
+                        <>
+                            <SelectInput label="Style" options={VOICE_STYLES} value={style} onChange={e => setStyle(e.target.value)} />
+                            <p className="text-sm text-gray-500 mt-2">
+                                We'll translate the label to your preferred language and generate audio using Gemini.
+                            </p>
+                        </>
                     ) : (
-                        <div className="w-full bg-gray-100 border-2 border-dashed border-gray-300 rounded-lg p-6 text-center text-gray-500 hover:bg-gray-200 flex justify-center items-center">
-                            <svg xmlns="http://www.w3.org/2000/svg" className="h-8 w-8" viewBox="0 0 20 20" fill="currentColor"><path fillRule="evenodd" d="M7 4a3 3 0 016 0v4a3 3 0 11-6 0V4zm4 10.93A7.001 7.001 0 0017 8a1 1 0 10-2 0A5 5 0 015 8a1 1 0 00-2 0 7.001 7.001 0 006 6.93V17H6a1 1 0 100 2h8a1 1 0 100-2h-3v-2.07z" clipRule="evenodd" /></svg>
-                            <span className="ml-2">Recording not implemented</span>
+                        <div className="space-y-3">
+                            <div className="flex flex-wrap items-center gap-3">
+                                <Button
+                                    type="button"
+                                    variant={isRecording ? 'danger' : recordingFile ? 'secondary' : 'primary'}
+                                    size="medium"
+                                    onClick={() => toggleRecording()}
+                                    disabled={isGenerating || (!isRecordingSupported && !isRecording)}
+                                    className="flex items-center gap-2"
+                                >
+                                    <svg xmlns="http://www.w3.org/2000/svg" className={`h-5 w-5 ${isRecording ? 'text-white animate-pulse' : 'text-indigo-600'}`} viewBox="0 0 24 24" fill="currentColor" aria-hidden="true">
+                                        <path d="M12 14a3 3 0 003-3V6a3 3 0 10-6 0v5a3 3 0 003 3zm5-3a5 5 0 01-10 0H5a7 7 0 0014 0h-2zm-5 7a7.01 7.01 0 01-4.95-2.05A6.95 6.95 0 015 13h2a4.99 4.99 0 004.5 4.975V20h-3a1 1 0 100 2h7a1 1 0 100-2h-3v-2.025A4.99 4.99 0 0017 13h2a6.95 6.95 0 01-2.05 4.95A7.01 7.01 0 0112 18z"/>
+                                    </svg>
+                                    {isRecording ? 'Stop recording' : recordingFile ? 'Record again' : 'Record audio'}
+                                </Button>
+                                {!isRecording && recordingFile && (
+                                    <Button
+                                        type="button"
+                                        variant="secondary"
+                                        size="medium"
+                                        onClick={playRecording}
+                                        disabled={isPlayingRecording || isGenerating}
+                                        className="flex items-center gap-2"
+                                    >
+                                        <svg xmlns="http://www.w3.org/2000/svg" className="h-5 w-5 text-indigo-600" viewBox="0 0 24 24" fill="currentColor" aria-hidden="true">
+                                            <path d="M5 4.5v15a.5.5 0 0 0 .757.429l13-7.5a.5.5 0 0 0 0-.858l-13-7.5A.5.5 0 0 0 5 4.5Z" />
+                                        </svg>
+                                        {isPlayingRecording ? 'Playing...' : 'Play recording'}
+                                    </Button>
+                                )}
+                            </div>
+                            {isRecording && (
+                                <p className="text-sm text-red-600">Recording&hellip; tap the button to stop.</p>
+                            )}
+                            {recordingFile && !isRecording && (
+                                <div className="flex flex-wrap items-center gap-3">
+                                    <p className="text-sm text-gray-500">Latest recording: {recordingFile.name}</p>
+                                    <Button
+                                        type="button"
+                                        variant="secondary"
+                                        size="small"
+                                        onClick={handleRemoveRecording}
+                                        disabled={isGenerating}
+                                    >
+                                        Remove recording
+                                    </Button>
+                                </div>
+                            )}
+                            {recordingError && (
+                                <p className="text-sm text-red-600">{recordingError}</p>
+                            )}
+                            {!isRecordingSupported && !isRecording && (
+                                <p className="text-sm text-red-600">
+                                    Recording is not supported in this browser. Please try a different browser or use AI vocalization.
+                                </p>
+                            )}
+                            {!recordingFile && !isRecording && (
+                                <p className="text-sm text-gray-500">
+                                    Tap the microphone to record a pronunciation. Once you generate the icon, we'll upload this audio and link it to the new tile.
+                                </p>
+                            )}
+                            {recordingFile && (
+                                <p className="text-xs text-gray-500">
+                                    We’ll attach this recording to the icon after it’s generated.
+                                </p>
+                            )}
                         </div>
                     )}
                 </fieldset>
             </div>
 
-            <div className="flex justify-end pt-6">
+            <div className="flex flex-col items-end pt-6 gap-2">
                 <Button onClick={handleSubmit} disabled={!isFormValid || isGenerating}>
                     {isGenerating ? 'Generating...' : 'Preview Icon'}
                 </Button>
+                {isGenerating && (
+                    <p className="text-sm text-indigo-600">
+                        {GENERATION_FEEDBACK_MESSAGES[generationMessageIndex]}
+                    </p>
+                )}
             </div>
         </div>
       ) : newlyCreatedTile ? (
@@ -295,6 +760,15 @@ interface PreviewGeneratedTileProps {
 
 export const PreviewGeneratedTile: React.FC<PreviewGeneratedTileProps> = ({ tile, onAdd, onEdit }) => {
     const categoryStyle = getTileColorStyle(tile);
+    const translation = tile.translation || null;
+    const hasAudio = Boolean(tile.audio);
+    const translationLanguageLabel = translation
+        ? [translation.targetLanguage, translation.targetDialect].filter((value): value is string => Boolean(value && value.trim())).join(' • ')
+        : '';
+    const audioTranscription =
+        typeof tile.audio === 'object' && tile.audio !== null && 'transcription' in tile.audio
+            ? tile.audio.transcription
+            : null;
 
     const playAudio = async () => {
         if (!tile.audio) return;
@@ -315,13 +789,35 @@ export const PreviewGeneratedTile: React.FC<PreviewGeneratedTileProps> = ({ tile
             <p className="text-xs text-gray-500 mt-3">Color: {TILE_COLOR_OPTIONS.find(option => option.value === tile.color)?.label ?? 'Default'}</p>
             <button 
               onClick={playAudio} 
-              className="my-6 bg-green-100 rounded-full p-4 hover:bg-green-200 transition-colors"
+              className={`my-6 bg-green-100 rounded-full p-4 transition-colors ${hasAudio ? 'hover:bg-green-200' : 'opacity-50 cursor-not-allowed'}`}
               aria-label={`Play audio for ${tile.label}`}
+              disabled={!hasAudio}
             >
                 <svg xmlns="http://www.w3.org/2000/svg" className="h-8 w-8 text-green-700" viewBox="0 0 20 20" fill="currentColor" aria-hidden="true">
                     <path fillRule="evenodd" d="M10 18a8 8 0 100-16 8 8 0 000 16zM9.555 7.168A1 1 0 008 8v4a1 1 0 001.555.832l3-2a1 1 0 000-1.664l-3-2z" clipRule="evenodd" />
                 </svg>
             </button>
+            {!hasAudio && (
+                <p className="text-sm text-gray-500 -mt-4 mb-4">Audio will be available once generated.</p>
+            )}
+            {translation && (
+                <div className="w-full bg-indigo-50 border border-indigo-100 rounded-xl px-4 py-3 text-sm text-indigo-800">
+                    <p className="font-semibold">Translated label</p>
+                    <p className="mt-1">
+                        <span className="font-medium">{translation.translatedText}</span>
+                        <span className="block text-xs text-indigo-600 mt-1">
+                            Source: {translation.originalText}
+                            {translationLanguageLabel ? ` • ${translationLanguageLabel}` : ''}
+                        </span>
+                    </p>
+                </div>
+            )}
+            {audioTranscription && (
+                <div className="w-full bg-amber-50 border border-amber-100 rounded-xl px-4 py-3 text-sm text-amber-800 mt-3">
+                    <p className="font-semibold">Audio transcription</p>
+                    <p className="mt-1">{audioTranscription}</p>
+                </div>
+            )}
 
             <div className="flex w-full justify-between mt-4">
                 <Button variant="secondary" onClick={onEdit}>Generate another</Button>

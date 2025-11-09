@@ -106,7 +106,7 @@ const CommunityPage: React.FC = () => {
                     placeholder="e.g., Daily Routine"
                     wrapperClassName="flex-grow"
                 />
-                <SelectInput
+                {/* <SelectInput
                     label="Sort"
                     options={sortOptions}
                     value={sort}
@@ -121,7 +121,7 @@ const CommunityPage: React.FC = () => {
                     onChange={(e) => handleLimitChange(e.target.value)}
                     includePlaceholder={false}
                     className="md:w-40"
-                />
+                /> */}
                 <Button type="submit" size="medium">Search</Button>
             </form>
 

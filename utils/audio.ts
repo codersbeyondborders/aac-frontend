@@ -1,4 +1,6 @@
 
+import { TileAudioAsset } from '../types';
+
 export function decode(base64: string): Uint8Array {
   const binaryString = atob(base64);
   const len = binaryString.length;
@@ -35,8 +37,45 @@ const extractBase64Payload = (input: string): string => {
 };
 
 const isHttpUrl = (value: string) => /^https?:\/\//i.test(value);
+const isDataUri = (value: string) => /^data:/i.test(value);
 
-export async function playAudioSource(audioSource: string): Promise<void> {
+type AudioSourceInput = string | TileAudioAsset | null | undefined;
+
+type ResolvedAudioSource =
+  | { kind: 'url'; value: string }
+  | { kind: 'data'; value: string };
+
+const resolveAudioSource = (input: AudioSourceInput): ResolvedAudioSource | null => {
+  if (!input) {
+    return null;
+  }
+
+  if (typeof input === 'string') {
+    const trimmed = input.trim();
+    if (!trimmed) {
+      return null;
+    }
+    if (isHttpUrl(trimmed)) {
+      return { kind: 'url', value: trimmed };
+    }
+    if (isDataUri(trimmed)) {
+      return { kind: 'data', value: trimmed };
+    }
+    return { kind: 'data', value: trimmed };
+  }
+
+  if (input.publicUrl) {
+    return { kind: 'url', value: input.publicUrl };
+  }
+
+  if (input.dataUri) {
+    return { kind: 'data', value: input.dataUri };
+  }
+
+  return null;
+};
+
+export async function playAudioSource(audioSource: AudioSourceInput): Promise<void> {
   if (!audioSource) return;
 
   const AudioCtx = (window.AudioContext || (window as any).webkitAudioContext);
@@ -44,16 +83,21 @@ export async function playAudioSource(audioSource: string): Promise<void> {
 
   try {
     let audioBuffer: AudioBuffer;
+    const resolved = resolveAudioSource(audioSource);
 
-    if (isHttpUrl(audioSource)) {
-      const response = await fetch(audioSource, { cache: 'no-cache' });
+    if (!resolved) {
+      throw new Error('No playable audio source available');
+    }
+
+    if (resolved.kind === 'url') {
+      const response = await fetch(resolved.value, { cache: 'no-cache' });
       if (!response.ok) {
         throw new Error(`Failed to fetch audio: ${response.status}`);
       }
       const arrayBuffer = await response.arrayBuffer();
       audioBuffer = await ctx.decodeAudioData(arrayBuffer.slice(0));
     } else {
-      const base64Payload = extractBase64Payload(audioSource.trim());
+      const base64Payload = extractBase64Payload(resolved.value.trim());
       const decodedBytes = decode(base64Payload);
       try {
         const arrayBuffer = decodedBytes.buffer.slice(decodedBytes.byteOffset, decodedBytes.byteOffset + decodedBytes.byteLength);

@@ -1,4 +1,4 @@
-import { Tile, TileCategory, UserProfile } from '../types';
+import { Tile, TileAudioAsset, TileCategory, TileTranslation, UserProfile } from '../types';
 import apiService from './apiService';
 import { getDefaultTileColor } from '../constants';
 
@@ -11,12 +11,28 @@ interface ApiIconData {
     color?: string;
     publicUrl?: string;
     image?: string;
-    audio?: string;
+    translation?: {
+        originalText?: string;
+        translatedText?: string;
+        targetLanguage?: string;
+        targetDialect?: string;
+    };
+    audio?: ApiIconAudio | string | null;
     audioUrl?: string;
     mimeType?: string;
     size?: number;
     createdAt?: string;
     updatedAt?: string;
+}
+
+interface ApiIconAudio {
+    publicUrl?: string;
+    mimeType?: string;
+    language?: string;
+    dialect?: string;
+    size?: number;
+    transcription?: string;
+    dataUri?: string;
 }
 
 interface ApiGenerateIconResponse {
@@ -45,8 +61,23 @@ const mapApiIconToTile = (icon: ApiIconData, fallback: { label?: string; categor
     const category = icon.category || fallback.category || 'Things';
     const image = icon.publicUrl || icon.image || '';
 
-    const audioCandidate = (icon.audio || icon.audioUrl || '').trim();
-    const audio = audioCandidate;
+    let audio: Tile['audio'] = undefined;
+    if (typeof icon.audio === 'string') {
+        audio = icon.audio.trim() || undefined;
+    } else if (icon.audio && typeof icon.audio === 'object') {
+        audio = mapApiAudio(icon.audio);
+    } else if (icon.audioUrl) {
+        audio = { publicUrl: icon.audioUrl };
+    }
+
+    const translation: TileTranslation | null = icon.translation?.translatedText
+        ? {
+            originalText: icon.translation.originalText || label,
+            translatedText: icon.translation.translatedText,
+            targetLanguage: icon.translation.targetLanguage ?? '',
+            targetDialect: icon.translation.targetDialect ?? null,
+        }
+        : null;
 
     return {
         id: icon.id?.toString() || `${Date.now()}`,
@@ -55,8 +86,19 @@ const mapApiIconToTile = (icon: ApiIconData, fallback: { label?: string; categor
         audio,
         category,
         color: icon.color || fallback.color || getDefaultTileColor(category),
+        translation,
     };
 };
+
+const mapApiAudio = (audio: ApiIconAudio): TileAudioAsset => ({
+    publicUrl: audio.publicUrl,
+    mimeType: audio.mimeType,
+    language: audio.language,
+    dialect: audio.dialect,
+    size: audio.size,
+    transcription: audio.transcription,
+    dataUri: audio.dataUri,
+});
 
 const buildCulturalContextPayload = (profile: UserProfile | null) => {
     if (!profile) return undefined;
@@ -110,6 +152,8 @@ interface CreateIconFromTextPayload {
     accent: string;
     userProfile: UserProfile | null;
     color: string;
+    generateAudio?: boolean;
+    generateTranslation?: boolean;
 }
 
 const createIconFromText = async (payload: CreateIconFromTextPayload): Promise<Tile> => {
@@ -121,6 +165,14 @@ const createIconFromText = async (payload: CreateIconFromTextPayload): Promise<T
             accent: payload.accent,
             color: payload.color,
         };
+
+        if (payload.generateAudio) {
+            requestBody.generateAudio = true;
+        }
+
+        if (payload.generateTranslation !== undefined) {
+            requestBody.generateTranslation = payload.generateTranslation;
+        }
 
         const culturalContext = buildCulturalContextPayload(payload.userProfile);
         if (culturalContext) {
@@ -157,10 +209,11 @@ const createIconFromText = async (payload: CreateIconFromTextPayload): Promise<T
 interface CreateIconFromImagePayload {
     label: string;
     category: TileCategory;
-    accent: string;
     image: File;
     userProfile?: UserProfile | null;
     color: string;
+    generateAudio?: boolean;
+    generateIcon?: boolean;
 }
 
 const createIconFromImage = async (payload: CreateIconFromImagePayload): Promise<Tile> => {
@@ -169,13 +222,13 @@ const createIconFromImage = async (payload: CreateIconFromImagePayload): Promise
         formData.append('image', payload.image);
         formData.append('label', payload.label);
         formData.append('category', payload.category);
-        formData.append('accent', payload.accent);
-        formData.append('instructions', buildEnhancedPrompt(payload.label, '', payload.category, payload.userProfile ?? null));
-        formData.append('color', payload.color);
 
-        const culturalContext = buildCulturalContextPayload(payload.userProfile ?? null);
-        if (culturalContext) {
-            formData.append('culturalContext', JSON.stringify(culturalContext));
+        if (payload.generateAudio) {
+            formData.append('generateAudio', 'true');
+        }
+
+        if (payload.generateIcon !== undefined) {
+            formData.append('generateIcon', String(payload.generateIcon));
         }
 
         const response = await apiService.post<ApiGenerateIconResponse>('/icons/generate-from-image', formData);
@@ -253,11 +306,71 @@ const deleteIcon = async (iconId: string): Promise<void> => {
     }
 };
 
+interface ApiAudioUploadResponse {
+    success: boolean;
+    audio: {
+        filename?: string;
+        publicUrl?: string;
+        mimeType?: string;
+        size?: number;
+        uploadedAt?: string;
+    };
+    iconId: string;
+    message?: string;
+}
+
+export interface UploadedIconAudio {
+    filename?: string;
+    publicUrl?: string;
+    mimeType?: string;
+    size?: number;
+    uploadedAt?: string;
+}
+
+const generateAudioFromRecording = async (payload: {
+    file: File;
+    iconId: string;
+    label?: string;
+}): Promise<UploadedIconAudio> => {
+    try {
+        const formData = new FormData();
+        formData.append('audio', payload.file);
+        formData.append('iconId', payload.iconId);
+        if (payload.label) {
+            formData.append('label', payload.label);
+        }
+
+        const response = await apiService.post<ApiAudioUploadResponse>('/icons/generate-audio-from-recording', formData);
+
+        if (!response.success || !response.audio) {
+            throw new Error('Failed to attach recording to icon');
+        }
+
+        return {
+            filename: response.audio.filename,
+            publicUrl: response.audio.publicUrl,
+            mimeType: response.audio.mimeType,
+            size: response.audio.size,
+            uploadedAt: response.audio.uploadedAt,
+        };
+    } catch (error: any) {
+        console.error('Error uploading audio recording:', error);
+        const status = error.status || error.response?.status;
+
+        if (status === 400) {
+            throw new Error(error.message || 'Invalid audio recording. Please upload a valid audio file.');
+        }
+
+        throw new Error(error.message || 'Failed to upload audio. Please try again.');
+    }
+};
+
 const iconService = {
     createIconFromText,
     createIconFromImage,
     getUserIcons,
     deleteIcon,
+    generateAudioFromRecording,
 };
 
 export default iconService;

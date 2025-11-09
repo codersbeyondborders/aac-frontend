@@ -11,34 +11,49 @@ interface TileProps {
 
 const TileComponent: React.FC<TileProps> = ({ tile, onClick }) => {
     const categoryStyle = getTileColorStyle(tile);
+    const displayLabel = tile.translation?.translatedText || tile.label;
+    const secondaryLabel = tile.translation?.translatedText ? tile.label : null;
 
     const playAudioAndAddLabel = async () => {
-        if (tile.audio) {
-            try {
-                await playAudioSource(tile.audio);
-            } catch (error) {
-                console.error('Failed to play audio:', error);
+        const speakWithFallback = async () => {
+            if (tile.audio) {
+                try {
+                    await playAudioSource(tile.audio);
+                    return;
+                } catch (error) {
+                    console.error('Failed to play audio asset, falling back to SpeechSynthesis:', error);
+                }
             }
-        }
+            if ('speechSynthesis' in window) {
+                const speechText = tile.translation?.translatedText || tile.label;
+                const utterance = new SpeechSynthesisUtterance(speechText);
+                if (tile.translation?.targetLanguage) {
+                    utterance.lang = tile.translation.targetLanguage;
+                }
+                window.speechSynthesis.speak(utterance);
+            }
+        };
+
+        await speakWithFallback();
         onClick(tile);
     };
 
     return (
         <button
             onClick={playAudioAndAddLabel}
-            className={`relative w-full h-32 rounded-3xl flex flex-col items-center justify-center p-3 text-center shadow-lg transition-transform transform hover:-translate-y-1 focus:-translate-y-1 focus:outline-none focus-visible:ring-4 focus-visible:ring-indigo-400 ${categoryStyle.bg} border-2 ${categoryStyle.border}`}
+            className={`w-full h-32 rounded-3xl flex flex-col items-center justify-center p-3 text-center shadow-lg transition-transform transform hover:-translate-y-1 focus:-translate-y-1 focus:outline-none focus-visible:ring-4 focus-visible:ring-indigo-400 ${categoryStyle.bg} border-2 ${categoryStyle.border}`}
         >
-            <span className="absolute top-2 left-2 text-xs font-semibold uppercase tracking-wide text-gray-500">
-                {tile.category}
-            </span>
             {tile.image ? (
                 <img src={tile.image} alt={tile.label} className="w-16 h-16 mb-2 object-contain drop-shadow-sm" />
             ) : (
                 <div className="w-16 h-16 mb-2 flex items-center justify-center rounded-full bg-white/70 text-gray-500 text-sm font-bold">
-                    {tile.label.charAt(0)}
+                    {displayLabel.charAt(0)}
                 </div>
             )}
-            <span className="font-semibold text-gray-800 text-lg leading-tight">{tile.label}</span>
+            <span className="font-semibold text-gray-800 text-lg leading-tight">{displayLabel}</span>
+            {secondaryLabel && (
+                <span className="text-xs text-gray-600 mt-1">{secondaryLabel}</span>
+            )}
         </button>
     );
 };
@@ -51,7 +66,8 @@ export const Board: React.FC<BoardProps> = ({ grid }) => {
   const [sentence, setSentence] = useState<string[]>([]);
 
   const handleTileClick = (tile: Tile) => {
-    setSentence(prev => [...prev, tile.label]);
+    const labelToAdd = tile.translation?.translatedText || tile.label;
+    setSentence(prev => [...prev, labelToAdd]);
   };
 
   const handleUndo = () => {

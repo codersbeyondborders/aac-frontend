@@ -429,6 +429,7 @@ const BoardBuilderPage: React.FC = () => {
                             ...availableIcons.map(icon => icon.category),
                         ]),
                     ]}
+                    userProfile={userProfile}
                 />
             )}
         </DndProvider>

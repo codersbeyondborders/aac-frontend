@@ -29,9 +29,27 @@ interface ApiBoardIcon {
   position: { x: number; y: number };
   category?: string;
   image?: string;
-  audio?: string;
+  audio?: string | ApiBoardIconAudio | null;
   publicUrl?: string;
   color?: string; // Added color to interface
+  translation?: ApiBoardIconTranslation | null;
+}
+
+interface ApiBoardIconAudio {
+  publicUrl?: string;
+  mimeType?: string;
+  language?: string;
+  dialect?: string;
+  size?: number;
+  transcription?: string;
+  dataUri?: string;
+}
+
+interface ApiBoardIconTranslation {
+  originalText?: string;
+  translatedText?: string;
+  targetLanguage?: string;
+  targetDialect?: string;
 }
 
 interface ApiBoard {
@@ -88,7 +106,7 @@ const iconsToGrid = (icons: ApiBoardIcon[]): (Tile | null)[][] => {
       return; // Skip invalid icons
     }
 
-    const { position, id, text, label, category, image, audio, publicUrl, color } = icon;
+    const { position, id, text, label, category, image, audio, publicUrl, color, translation } = icon;
     const row = position.y;
     const col = position.x;
 
@@ -104,9 +122,10 @@ const iconsToGrid = (icons: ApiBoardIcon[]): (Tile | null)[][] => {
           id,
           label: iconLabel,
           image: imageUrl,
-          audio: audio || '',
+          audio: normalizeAudioAsset(audio, publicUrl),
           category: category || 'Things',
           color,
+          translation: normalizeTranslation(translation, iconLabel),
         };
       }
     }
@@ -131,7 +150,8 @@ const gridToIcons = (grid: (Tile | null)[][]): ApiBoardIcon[] => {
           position: { x: colIndex, y: rowIndex },
           category: tile.category,
           image: tile.image,
-          audio: tile.audio,
+          audio: tile.audio ?? undefined,
+          translation: tile.translation ?? undefined,
           color: tile.color,
         });
       }
@@ -139,6 +159,50 @@ const gridToIcons = (grid: (Tile | null)[][]): ApiBoardIcon[] => {
   });
 
   return icons;
+};
+
+const normalizeAudioAsset = (audio: ApiBoardIcon['audio'], fallbackUrl?: string): Tile['audio'] => {
+  if (!audio && fallbackUrl) {
+    return { publicUrl: fallbackUrl };
+  }
+
+  if (typeof audio === 'string') {
+    const trimmed = audio.trim();
+    if (!trimmed && fallbackUrl) {
+      return { publicUrl: fallbackUrl };
+    }
+    return trimmed || undefined;
+  }
+
+  if (!audio) {
+    return fallbackUrl ? { publicUrl: fallbackUrl } : undefined;
+  }
+
+  return {
+    publicUrl: audio.publicUrl || fallbackUrl,
+    mimeType: audio.mimeType,
+    language: audio.language,
+    dialect: audio.dialect,
+    size: audio.size,
+    transcription: audio.transcription,
+    dataUri: audio.dataUri,
+  };
+};
+
+const normalizeTranslation = (
+  translation: ApiBoardIconTranslation | null | undefined,
+  fallbackOriginal: string
+): Tile['translation'] => {
+  if (!translation || !translation.translatedText) {
+    return undefined;
+  }
+
+  return {
+    originalText: translation.originalText || fallbackOriginal,
+    translatedText: translation.translatedText,
+    targetLanguage: translation.targetLanguage ?? '',
+    targetDialect: translation.targetDialect ?? null,
+  };
 };
 
 export interface PaginationInfo {

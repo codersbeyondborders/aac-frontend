@@ -158,20 +158,7 @@ const PublicBoardPreviewPage: React.FC = () => {
                             {isCopying ? 'Copying...' : 'Copy to My Boards'}
                         </Button>
                     )}
-                    {!user && (
-                        <div className="text-center">
-                            <p className="text-sm text-gray-600 mb-2">
-                                Sign in to copy this board
-                            </p>
-                            <Button 
-                                onClick={() => navigate('/auth')}
-                                variant="primary"
-                                size="medium"
-                            >
-                                Sign In to Copy
-                            </Button>
-                        </div>
-                    )}
+                    
                 </div>
                 
                 <div className="bg-white rounded-lg shadow-md p-6">

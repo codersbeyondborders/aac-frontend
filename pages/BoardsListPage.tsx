@@ -1,5 +1,5 @@
 
-import React, { useState, useEffect, useCallback, useMemo } from 'react';
+import React, { useState, useEffect, useCallback, useMemo, useRef } from 'react';
 import { Link, useLocation, useNavigate } from 'react-router-dom';
 import boardService, { BoardSummary, PaginationInfo } from '../services/boardService';
 import Spinner from '../components/common/Spinner';
@@ -35,6 +35,70 @@ const BoardsListPage: React.FC = () => {
     const [sort, setSort] = useState('updatedAt|desc');
     const [visibilityFilter, setVisibilityFilter] = useState<'all' | 'public' | 'private'>('all');
     const [searchTerm, setSearchTerm] = useState('');
+    const toastRef = useRef<NodeJS.Timeout | null>(null);
+    const pendingBoardRef = useRef<{ board: BoardSummary; type: 'created' | 'updated' } | null>(null);
+
+    const showTransientToast = useCallback((message: string) => {
+        if (toastRef.current) {
+            window.clearTimeout(toastRef.current);
+        }
+        const toast = document.createElement('div');
+        toast.textContent = message;
+        toast.className = 'fixed bottom-6 right-6 z-[1000] bg-indigo-600 text-white px-4 py-2 rounded-full shadow-lg animate-fade-in-up text-sm';
+        document.body.appendChild(toast);
+        toastRef.current = setTimeout(() => {
+            document.body.contains(toast) && document.body.removeChild(toast);
+            toastRef.current = null;
+        }, 2200);
+    }, []);
+
+    useEffect(() => () => {
+        if (toastRef.current) {
+            window.clearTimeout(toastRef.current);
+        }
+    }, []);
+
+    const buildBoardUrl = useCallback((board: BoardSummary) => {
+        const base = window.location.origin;
+        return board.isPublic ? `${base}/public/board/${board.id}` : `${base}/board/${board.id}`;
+    }, []);
+
+    const handleCopyLink = useCallback((board: BoardSummary) => {
+        const url = buildBoardUrl(board);
+        navigator.clipboard.writeText(url)
+            .then(() => showTransientToast('Board link copied to clipboard'))
+            .catch((error) => {
+                console.error('Failed to copy board link:', error);
+                showTransientToast('Unable to copy link');
+            });
+    }, [buildBoardUrl, showTransientToast]);
+
+    const handleShareBoard = useCallback(async (board: BoardSummary) => {
+        const url = buildBoardUrl(board);
+        const shareData = {
+            title: board.title,
+            text: board.description ?? 'Check out this communication board.',
+            url,
+        };
+        if (navigator.share) {
+            try {
+                await navigator.share(shareData);
+            } catch (error: any) {
+                if (error.name !== 'AbortError') {
+                    console.error('Failed to share board:', error);
+                    showTransientToast('Sharing failed. Link copied instead.');
+                    navigator.clipboard.writeText(url);
+                }
+            }
+        } else {
+            navigator.clipboard.writeText(url)
+                .then(() => showTransientToast('Share not supported. Link copied!'))
+                .catch((error) => {
+                    console.error('Failed to copy board link:', error);
+                    showTransientToast('Unable to share board');
+                });
+        }
+    }, [buildBoardUrl, showTransientToast]);
 
     const fetchBoards = useCallback(async () => {
         setIsLoading(true);
@@ -42,7 +106,33 @@ const BoardsListPage: React.FC = () => {
         const [orderBy, orderDirection] = sort.split('|') as ['createdAt' | 'updatedAt' | 'name', 'asc' | 'desc'];
         try {
             const result = await boardService.getBoards({ page, limit, orderBy, orderDirection });
-            setBoards(result.items);
+            let items = result.items;
+            const pending = pendingBoardRef.current;
+            if (pending) {
+                const existsIndex = items.findIndex(board => board.id === pending.board.id);
+                if (existsIndex === -1) {
+                    const matchesFilters = (() => {
+                        const query = searchTerm.trim().toLowerCase();
+                        const matchesSearch = !query
+                            || pending.board.title.toLowerCase().includes(query)
+                            || (pending.board.description ?? '').toLowerCase().includes(query);
+                        const matchesVisibility =
+                            visibilityFilter === 'all'
+                            || (visibilityFilter === 'public' && pending.board.isPublic)
+                            || (visibilityFilter === 'private' && !pending.board.isPublic);
+                        return matchesSearch && matchesVisibility;
+                    })();
+                    if (matchesFilters) {
+                        items = [pending.board, ...items];
+                    }
+                } else {
+                    items = items.map(board =>
+                        board.id === pending.board.id ? { ...board, ...pending.board } : board
+                    );
+                    pendingBoardRef.current = null;
+                }
+            }
+            setBoards(items);
             setPagination(result.pagination);
         } catch (err: any) {
             setError(err.message || 'Failed to fetch boards.');
@@ -60,28 +150,44 @@ const BoardsListPage: React.FC = () => {
         const state = location.state as { newlyCreatedBoard?: BoardSummary; updatedBoard?: BoardSummary } | null;
         if (!state) return;
 
-        const matchesFilters = (board: BoardSummary) => {
-            const query = searchTerm.trim().toLowerCase();
-            const matchesSearch = !query || board.title.toLowerCase().includes(query) || (board.description ?? '').toLowerCase().includes(query);
-            const matchesVisibility =
-                visibilityFilter === 'all' ||
-                (visibilityFilter === 'public' && board.isPublic) ||
-                (visibilityFilter === 'private' && !board.isPublic);
-            return matchesSearch && matchesVisibility;
-        };
+        const normalizeBoard = (board: BoardSummary) => ({
+            ...board,
+            updatedAt: board.updatedAt ?? new Date().toISOString(),
+        });
 
-        if (state.newlyCreatedBoard && matchesFilters(state.newlyCreatedBoard)) {
+        if (state.newlyCreatedBoard) {
+            const board = normalizeBoard(state.newlyCreatedBoard);
+            pendingBoardRef.current = { board, type: 'created' };
             setBoards(prev => {
-                if (prev.some(board => board.id === state.newlyCreatedBoard!.id)) {
+                if (prev.some(existing => existing.id === board.id)) {
                     return prev;
                 }
-                return [state.newlyCreatedBoard!, ...prev];
+                const query = searchTerm.trim().toLowerCase();
+                const matchesSearch = !query ||
+                    board.title.toLowerCase().includes(query) ||
+                    (board.description ?? '').toLowerCase().includes(query);
+                const matchesVisibility =
+                    visibilityFilter === 'all' ||
+                    (visibilityFilter === 'public' && board.isPublic) ||
+                    (visibilityFilter === 'private' && !board.isPublic);
+                if (!matchesSearch || !matchesVisibility) {
+                    return prev;
+                }
+                return [board, ...prev];
             });
             setPage(1);
         }
 
         if (state.updatedBoard) {
-            setBoards(prev => prev.map(board => board.id === state.updatedBoard!.id ? { ...board, ...state.updatedBoard! } : board));
+            const board = normalizeBoard(state.updatedBoard);
+            pendingBoardRef.current = { board, type: 'updated' };
+            setBoards(prev => {
+                const exists = prev.some(existing => existing.id === board.id);
+                if (!exists) {
+                    return [board, ...prev];
+                }
+                return prev.map(existing => existing.id === board.id ? { ...existing, ...board } : existing);
+            });
         }
 
         navigate(location.pathname, { replace: true, state: null });
@@ -160,17 +266,17 @@ const BoardsListPage: React.FC = () => {
                 {filteredBoards.map(board => (
                     <li
                         key={board.id}
-                        className="bg-white p-4 rounded-lg shadow-md flex items-center justify-between transition-all duration-200 transform hover:-translate-y-1 hover:shadow-lg"
+                        className="bg-white p-4 rounded-lg shadow-md flex flex-col md:flex-row md:items-center md:justify-between gap-4 transition-all duration-200 transform hover:-translate-y-1 hover:shadow-lg"
                     >
-                        <div>
-                            <h2 className="text-xl font-semibold text-gray-800">{board.title}</h2>
+                        <div className="flex-1 min-w-0">
+                            <h2 className="text-xl font-semibold text-gray-800 truncate">{board.title}</h2>
                             <p className="text-gray-600 line-clamp-2">{board.description}</p>
                             <p className="text-xs text-gray-400 mt-2">
                                 {board.isPublic ? 'Public board' : 'Private board'}
                                 {board.updatedAt ? ` • Updated ${new Date(board.updatedAt).toLocaleString()}` : ''}
                             </p>
                         </div>
-                        <div className="flex space-x-2">
+                        <div className="flex flex-wrap gap-2">
                             <Link to={`/board/${board.id}`}>
                                 <Button size="medium" variant="secondary">View</Button>
                             </Link>
@@ -178,6 +284,19 @@ const BoardsListPage: React.FC = () => {
                                 <Button size="medium">Edit</Button>
                             </Link>
                             <Button size="medium" variant="danger" onClick={() => handleDelete(board.id)}>Delete</Button>
+                            <Button
+                                size="medium"
+                                variant="secondary"
+                                onClick={() => handleCopyLink(board)}
+                            >
+                                Copy Link
+                            </Button>
+                            <Button
+                                size="medium"
+                                onClick={() => handleShareBoard(board)}
+                            >
+                                Share
+                            </Button>
                         </div>
                     </li>
                 ))}
@@ -212,7 +331,7 @@ const BoardsListPage: React.FC = () => {
                         onChange={(e) => handleVisibilityChange(e.target.value)}
                         includePlaceholder={false}
                     />
-                    <SelectInput
+                    {/* <SelectInput
                         label="Sort By"
                         options={sortOptions}
                         value={sort}
@@ -225,7 +344,7 @@ const BoardsListPage: React.FC = () => {
                         value={limit.toString()}
                         onChange={(e) => handleLimitChange(e.target.value)}
                         includePlaceholder={false}
-                    />
+                    /> */}
                 </div>
             </div>
 
